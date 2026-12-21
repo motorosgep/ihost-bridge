@@ -23,6 +23,6 @@ ENV BRIDGE_DATA_DIR=/data \
     CUBE_HOST=ihost \
     PYTHONUNBUFFERED=1
 VOLUME ["/data"]
-EXPOSE 9900
+EXPOSE 9900 9901
 
 CMD ["python", "-m", "bridge"]

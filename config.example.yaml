@@ -32,6 +32,12 @@ deco:                           # TP-Link Deco mesh. Easier: fill these in on th
   host: null                    # DECO_HOST. The main Deco's LAN address, e.g. 192.168.68.1
   password: null                # DECO_PASSWORD. The Deco admin password; prefer the web page or the environment
 
+butter:                         # Butter in the browser: http://<bridge host>:9901, on any phone or computer at home
+  enabled: true                 # BUTTER_WEB
+  port: 9901                    # BUTTER_PORT
+  web_dir: null                 # BUTTER_WEB_DIR. null = <data dir>/butter-web, fetched from Butter's GitHub release
+  update_hours: 6               # how often to look for a newer build (only when web_dir is null)
+
 cards:
   heatpump: false               # optional: also register a custom "Heat pump" tile (shown under Custom Tiles)
 

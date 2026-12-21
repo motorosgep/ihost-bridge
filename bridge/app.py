@@ -97,6 +97,7 @@ class BridgeApp:
             await runner.setup()
             await web.TCPSite(runner, "0.0.0.0", cfg.cube.port).start()
             log.info("ihost-bridge %s: web UI on port %d, gateway callback %s", __version__, cfg.cube.port, service_address)
+            butter_runner, butter_task = await self._start_butter_web(stop)
 
             await self._initial_sync()
             if self.recorder is not None:
@@ -127,12 +128,39 @@ class BridgeApp:
                 solar_task.cancel()
                 deco_task.cancel()
                 room_task.cancel()
+                if butter_task is not None:
+                    butter_task.cancel()
+                if butter_runner is not None:
+                    await butter_runner.cleanup()
                 for dev in self._devices:
                     try:
                         dev.close()
                     except Exception:  # noqa: BLE001
                         pass
                 await runner.cleanup()
+
+    async def _start_butter_web(self, stop: asyncio.Event) -> tuple[web.AppRunner | None, asyncio.Task[None] | None]:
+        """Butter's web build on its own port, with a forward to the gateway (see butter_web.py)."""
+        cfg = self.cfg.butter
+        if not cfg.enabled:
+            return None, None
+        from bridge.butter_web import WebBuildUpdater, make_butter_app
+
+        web_dir = cfg.web_dir or self.cfg.data_dir / "butter-web"
+        runner = web.AppRunner(make_butter_app(self.cfg.cube.host, web_dir))
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "0.0.0.0", cfg.port).start()
+        except OSError as exc:
+            log.warning("Butter web: cannot listen on port %d: %s", cfg.port, exc)
+            await runner.cleanup()
+            return None, None
+        log.info("Butter web on port %d (build in %s)", cfg.port, web_dir)
+        task = None
+        if cfg.auto_update:
+            updater = WebBuildUpdater(cfg, web_dir, self.cfg.data_dir / "butter-web.json")
+            task = asyncio.create_task(updater.run(stop))
+        return runner, task
 
     def _energy_log_for(self, serial: str) -> Any:
         """The bridge's own energy counter log for a gateway serial, if that device is one of ours."""

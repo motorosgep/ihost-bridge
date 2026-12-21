@@ -39,6 +39,23 @@ and to the appliances through [midea-local](https://github.com/midea-lan/midea-l
 A small status page on port 9900 shows the token state, each endpoint, its iHost
 serial number and its current state.
 
+## Butter in the browser
+
+The bridge also serves [Butter](https://github.com/motorosgep/butter), the iHost companion app,
+as a web page on port **9901**: open `http://<iHost IP>:9901` on any phone or computer at home.
+On an iPhone, Share > Add to Home Screen gives it an icon and a full-screen window, with no App
+Store and no Apple developer account.
+
+The gateway's Open API sends no CORS headers, so a browser can only call it from the same
+origin. That's why the bridge forwards `/open-api/...` on this port to the gateway (the live
+event stream included), and `/odp/...` to HungaroMet's data portal for Butter's measurements
+screen. Pairing works as in the app: Butter asks the hub for a token and you press Allow in
+the hub console, which Butter shows in a frame.
+
+The build comes from the `web` release of the Butter repository (`butter-web.zip`, published
+by its "Web build" workflow). The bridge downloads it at start and checks every six hours.
+Turn it off with `butter.enabled: false`, or point `butter.web_dir` at a build of your own.
+
 ## One-time: Midea token and key
 
 Midea "V3" units only talk to clients that present a per-device token and key.

@@ -79,6 +79,20 @@ class DecoConfig:
 
 
 @dataclass
+class ButterConfig:
+    """Butter's web build, served on a port of its own with a forward to the gateway (see butter_web.py)."""
+
+    enabled: bool = True
+    port: int = 9901
+    web_dir: Path | None = None    # None = <data dir>/butter-web, kept up to date from the GitHub release
+    repo: str = "motorosgep/butter"
+    tag: str = "web"
+    asset: str = "butter-web.zip"
+    update_hours: float = 6
+    auto_update: bool = True       # off when web_dir points at a build you manage yourself
+
+
+@dataclass
 class Config:
     data_dir: Path
     cube: CubeConfig
@@ -87,6 +101,7 @@ class Config:
     recorder: RecorderConfig = field(default_factory=RecorderConfig)
     solar: SolarConfig = field(default_factory=SolarConfig)
     deco: DecoConfig = field(default_factory=DecoConfig)
+    butter: ButterConfig = field(default_factory=ButterConfig)
     log_level: str = "INFO"
 
 
@@ -159,6 +174,19 @@ def load(path: str | None = None) -> Config:
         name=de.get("name"),
     )
 
+    bu = raw.get("butter") or {}
+    web_dir = _env("BUTTER_WEB_DIR", bu.get("web_dir"))
+    butter = ButterConfig(
+        enabled=str(_env("BUTTER_WEB", bu.get("enabled", True))).lower() not in ("0", "false", "no"),
+        port=int(_env("BUTTER_PORT", bu.get("port", 9901))),
+        web_dir=Path(web_dir).expanduser().resolve() if web_dir else None,
+        repo=str(bu.get("repo") or "motorosgep/butter"),
+        tag=str(bu.get("tag") or "web"),
+        asset=str(bu.get("asset") or "butter-web.zip"),
+        update_hours=float(bu.get("update_hours", 6)),
+        auto_update=bool(bu.get("auto_update", web_dir is None)),
+    )
+
     level = str(_env("LOG_LEVEL", raw.get("log_level", "INFO"))).upper()
     return Config(
         data_dir=data_dir,
@@ -168,5 +196,6 @@ def load(path: str | None = None) -> Config:
         recorder=recorder,
         solar=solar,
         deco=deco,
+        butter=butter,
         log_level=level,
     )
