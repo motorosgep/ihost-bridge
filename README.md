@@ -49,8 +49,10 @@ Store and no Apple developer account.
 The gateway's Open API sends no CORS headers, so a browser can only call it from the same
 origin. That's why the bridge forwards `/open-api/...` on this port to the gateway (the live
 event stream included), and `/odp/...` to HungaroMet's data portal for Butter's measurements
-screen. Pairing works as in the app: Butter asks the hub for a token and you press Allow in
-the hub console, which Butter shows in a frame.
+screen. To pair, Butter opens the hub console in a new tab and you press Allow there. The
+bridge asks the hub for the token on the page's behalf (`/butter/pair`), because phone
+browsers pause a tab in the background and the hub only shows its dialog while requests
+keep arriving.
 
 The build comes from the `web` release of the Butter repository (`butter-web.zip`, published
 by its "Web build" workflow). The bridge downloads it at start and checks every six hours.

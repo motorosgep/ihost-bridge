@@ -7,6 +7,10 @@ stream included), so the page and the API share one origin. Butter's calls to th
 
 `/odp/...` is a fixed forward to HungaroMet's open data portal, which sends no CORS headers either.
 
+Pairing (`/butter/pair`): the gateway only shows its "Allow" dialog while token requests keep arriving,
+and phone browsers pause a page as soon as you switch to the hub console in another tab. So the bridge
+asks the gateway on the page's behalf, and the page collects the token when it comes back.
+
 The build itself comes from a GitHub release of Butter (a zip of `expo export --platform web`). The
 bridge fetches it at start and every few hours, and keeps it under `<data dir>/butter-web`.
 """
@@ -16,9 +20,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import shutil
 import tempfile
+import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import aiohttp
@@ -46,9 +53,13 @@ def make_butter_app(cube_host: str, web_dir: Path) -> web.Application:
     app = web.Application()
     app["cube_base"] = f"http://{cube_host}"
     app["web_dir"] = web_dir
+    app["pairings"] = {}
     app.cleanup_ctx.append(_client_session)
     app.add_routes(
         [
+            web.post("/butter/pair", pair_start),
+            web.get("/butter/pair/{id}", pair_status),
+            web.delete("/butter/pair/{id}", pair_cancel),
             web.route("*", "/open-api/{tail:.*}", forward_gateway),
             web.get("/odp/{tail:.*}", forward_odp),
             web.get("/{path:.*}", serve_static),
@@ -63,6 +74,89 @@ async def _client_session(app: web.Application):  # noqa: ANN201
     async with aiohttp.ClientSession(timeout=timeout, auto_decompress=False) as session:
         app["session"] = session
         yield
+        for pairing in app["pairings"].values():
+            pairing.task.cancel()
+
+
+# ----- pairing -------------------------------------------------------------------------------
+
+PAIR_SECONDS = 300
+PAIR_INTERVAL = 2
+PAIR_KEEP = 600  # forget a pairing this long after it started, collected or not
+MAX_PAIRINGS = 4
+
+
+@dataclass
+class Pairing:
+    started: float
+    task: asyncio.Task
+    state: str = "waiting"  # waiting | done | failed
+    token: str | None = None
+    error: str | None = None
+
+
+async def pair_start(request: web.Request) -> web.Response:
+    pairings: dict[str, Pairing] = request.app["pairings"]
+    now = time.monotonic()
+    for key in [k for k, p in pairings.items() if now - p.started > PAIR_KEEP]:
+        pairings.pop(key).task.cancel()
+    if sum(p.state == "waiting" for p in pairings.values()) >= MAX_PAIRINGS:
+        return web.json_response({"error": "too many pairings waiting; try again in a few minutes"}, status=429)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    app_name = str(body.get("app_name") or "Butter")[:40]
+    pid = secrets.token_urlsafe(12)
+    pairing = Pairing(started=now, task=asyncio.create_task(_wait_for_allow(request.app, pid, app_name)))
+    pairings[pid] = pairing
+    return web.json_response({"id": pid, "seconds": PAIR_SECONDS})
+
+
+async def pair_status(request: web.Request) -> web.Response:
+    pairings: dict[str, Pairing] = request.app["pairings"]
+    pid = request.match_info["id"]
+    pairing = pairings.get(pid)
+    if pairing is None:
+        return web.json_response({"state": "failed", "error": "no such pairing (it may have expired)"}, status=404)
+    elapsed = int(time.monotonic() - pairing.started)
+    if pairing.state == "done":
+        pairings.pop(pid, None)  # the token goes out once
+        return web.json_response({"state": "done", "token": pairing.token})
+    return web.json_response({"state": pairing.state, "error": pairing.error, "elapsed": elapsed})
+
+
+async def pair_cancel(request: web.Request) -> web.Response:
+    pairing = request.app["pairings"].pop(request.match_info["id"], None)
+    if pairing is not None:
+        pairing.task.cancel()
+    return web.json_response({"ok": True})
+
+
+async def _wait_for_allow(app: web.Application, pid: str, app_name: str) -> None:
+    session: aiohttp.ClientSession = app["session"]
+    url = f"{app['cube_base']}/open-api/v2/rest/bridge/access_token"
+    deadline = time.monotonic() + PAIR_SECONDS
+    pairing: Pairing | None = None
+    while time.monotonic() < deadline:
+        pairing = app["pairings"].get(pid)
+        if pairing is None:
+            return
+        try:
+            # This session leaves bodies compressed (it relays them as-is), so ask for a plain one.
+            async with session.get(url, params={"app_name": app_name}, headers={"Accept-Encoding": "identity"}, timeout=aiohttp.ClientTimeout(total=8)) as res:
+                body = json.loads(await res.read())
+            token = (body.get("data") or {}).get("token") if body.get("error") == 0 else None
+            if token:
+                pairing.state, pairing.token = "done", token
+                log.info("Butter web: paired %r with the gateway", app_name)
+                return
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            log.debug("pairing: token request failed: %s", exc)
+        await asyncio.sleep(PAIR_INTERVAL)
+    pairing = app["pairings"].get(pid)
+    if pairing is not None:
+        pairing.state, pairing.error = "failed", "timed out waiting for Allow on the hub"
 
 
 # ----- forwards ------------------------------------------------------------------------------
