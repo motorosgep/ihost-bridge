@@ -16,10 +16,11 @@ and Butter gets a purpose-built card fed by the bridge directly.
 | Sonoff Wi-Fi switch | eWeLink Smart Home add-on, already installed | LAN control | none | your eWeLink sign-in in the add-on |
 | TP-Link Deco | Deco's own web API | yes | built (0.4.0) | presence phones still to choose |
 | Tado thermostat | HomeKit over the Tado bridge (V3+) | yes | M | model, and the bridge not paired with Apple Home |
-| Bosch dishwasher | Home Connect cloud API | no | M | a Home Connect developer app |
-| LG fridge + WashTower | ThinQ Connect cloud API | no | M | your ThinQ personal access token |
+| Bosch dishwasher | Home Connect cloud API | no | built (0.7.0), untested on a real machine | a Home Connect developer app |
+| LG TV | webOS on the LAN | yes | built (0.7.0), untested on a real TV | the TV switched on, and Accept pressed on it once |
+| LG fridge + WashTower | ThinQ Connect cloud API | no | built (0.7.0), untested on real machines | your ThinQ personal access token |
 | Dreame D20 | Dreamehome cloud protocol | no | M–L | Dreamehome username and password |
-| SwitchBot video doorbell | SwitchBot cloud API + webhook relay | no | M | relay hosting, token and secret |
+| SwitchBot video doorbell | RTSP on the LAN for video; local events experimental | yes | M | camera account set in the SwitchBot app, a test of the stream |
 
 ## Sonoff Wi-Fi switch
 
@@ -104,26 +105,57 @@ directly over a TLS-PSK WebSocket after a one-time cloud download of the
 appliance's keys. It calls itself "very, very beta". Worth revisiting if the
 cloud route proves limiting; not a first choice.
 
-**On the hub:** `switch` for start, sensors for state and remaining time.
+**On the hub:** little. No category fits a dishwasher, so at most a contact-style
+"running" sensor for scenes. The value is the card in Butter and a "done" notice.
 
 **In Butter:** an appliance card (program, remaining time, door, progress) that
 the LG WashTower will share.
 
-**Needs:** the dishwasher model and a Home Connect developer app's client id
+**Seen on the LAN (2026-12-26):** SPV4EMX24E, announcing itself as
+`_homeconnect._tcp` on port 443 with `tls=true`, the kind `hcpy` talks to.
+
+**Limits, re-checked 2026-12-26:** 1,000 requests a day counts failures and
+retries; an open event stream counts once. The device flow needs no redirect
+address, which suits a bridge with only a LAN address. Access tokens last 24 h.
+
+**Needs:** a Home Connect developer app's client id
 and secret, pasted into Setup. The developer app's test account must be the
 Home Connect account the dishwasher is in.
 
+## LG TV
+
+ThinQ Connect does not cover TVs. The TV has its own LAN interface (webOS), which
+needs no cloud or token: the first connection shows a prompt on the TV, Accept
+returns a key, and changes are pushed from then on.
+
+**Library:** `aiowebostv` (Apache-2.0, kept by the Home Assistant team; 2.1.0 of
+2026-12-25, Python 3.12+).
+
+**What it gives:** power off, volume, mute, inputs, apps, playback. Switching on
+is Wake-on-LAN and must be allowed in the TV's settings; wired is more reliable
+than Wi-Fi.
+
+**On the hub:** a `switch` for power, usable in scenes. **In Butter:** a TV card.
+
+**Not verified:** no webOS TV answered discovery on 2026-12-26; it was probably
+off. The model is still unknown.
+
 ## LG fridge and WashTower
 
-The official ThinQ Connect cloud API with the `thinqconnect` Python SDK, which
-has device types for the refrigerator and the WashTower, including its washer
-and dryer halves. State changes arrive over MQTT push. Fridge: fridge and
+**Built without the SDK:** `thinqconnect` needs `awscrt`, which has no build for the
+iHost's 32-bit ARM, so `bridge/appliances/thinq.py` calls the HTTPS API itself and
+asks once a minute while a machine runs (every three to five minutes otherwise)
+instead of getting pushes.
+
+The official ThinQ Connect cloud API with the `thinqconnect` Python SDK (1.0.15 of
+2026-11-30, Python 3.10+), which has device types for the refrigerator and the
+WashTower, including its washer and dryer halves. State changes arrive over MQTT
+push; some older models report every five minutes only. Fridge: fridge and
 freezer temperatures, door, express modes. WashTower: washer and dryer state,
-cycle, remaining time, remote start where the appliance allows it.
+cycle, remaining time; start only while the machine itself allows remote start.
 
 **Needs:** a personal access token created at connect-pat.lgthinq.com with all
-six scopes, and the two-letter country code of the ThinQ account. Steps are in
-the chat log from 2026-10-20. Blocked until you find the LG credentials.
+six scopes, and the two-letter country code of the ThinQ account.
 
 ## Dreame D20
 
@@ -143,34 +175,43 @@ Setup. Say if that is not acceptable; there is no other route for this model.
 
 ## SwitchBot video doorbell
 
-SwitchBot's cloud API v1.1 lists the doorbell (W6702000) with status, commands
-and webhook events for ring, motion and person detection, each with a
-timestamp and a snapshot image. No stream URL exists, and the hub only accepts
-cameras as RTSP or ESP32 streams, so there will be no live view on the hub.
+**Changed 2026-12-26.** Earlier notes said there is no video outside SwitchBot's
+app. That is true of the cloud API only. On the LAN:
 
-**On the hub:** a `button` that presses on a ring, a `motionSensor`, and a
-battery level, usable in scenes.
+- **Video:** with a "Camera Account" set in the SwitchBot app, the doorbell
+  serves RTSP: `rtsp://<ip>:554/<MAC without colons>/live1`, digest login. A
+  review reports this working in late 2025 (firmware 1.0). It sleeps to save its
+  battery and streams only once woken by a press or motion, so there is no
+  look-any-time view this way.
+- **Press and motion:** RTSP/ONVIF does not report them. `ha-switchbot-doorbell-local`
+  (MIT, experimental, two stars, tested on one kit) joins the indoor monitor as a
+  second monitor and gets presses in about a second, motion, and video on demand.
+  It needs a one-time key fetched over Bluetooth, and would have to be ported.
+- **Cloud API v1.1:** press and motion by webhook only, which needs a relay SwitchBot
+  can reach. The fallback if the local route fails.
 
-**In Butter:** the snapshot and the event list.
+**Hub or bridge?** The hub accepts RTSP cameras itself, so the first test needs no
+code: add the URL on the hub and ring the bell.
 
-**The catch:** events arrive by webhook, so SwitchBot needs a URL it can reach.
-Either a small relay on a free Cloudflare Worker that the bridge polls, or a
-port forward on the Deco to the iHost, which is not recommended. Requests are
-signed with HMAC-SHA256 from a token and secret shown in the app's developer
-options; 10,000 calls a day.
+**In Butter:** RTSP does not play in a browser or in Expo's video player on every
+platform, so live view needs a converter or a native player. Unsized until the
+stream has been seen to work.
 
-**Needs:** the doorbell model, agreement on a relay, and the token and secret
-pasted into Setup.
+**Not verified:** nothing here was tested on the doorbell itself, and SwitchBot's
+own support page could not be read.
+
+**Needs:** a Camera Account set in the SwitchBot app, and the doorbell's address.
 
 ## Suggested order
 
-1. **Deco.** Local, one password, and it fixes the address problem.
-2. **Tado**, if it is a V3+ that can take a HomeKit pairing. Local, and the
-   hub already understands thermostats.
-3. **Bosch dishwasher** over the official cloud API.
-4. **LG** when the token exists.
-5. **Dreame D20.**
-6. **Doorbell**, once there is a relay to receive its events.
+Revised 2026-12-26 (the Deco is built):
+
+1. **LG TV.** Local, no account, one press on the TV.
+2. **Bosch dishwasher** over the official cloud API, with the appliance card.
+3. **LG fridge and WashTower**, on the same card, once the token exists.
+4. **Doorbell**: try the RTSP address on the hub first; build only if that works.
+5. **Tado**, if it is a V3+ that can take a HomeKit pairing.
+6. **Dreame D20.**
 
 ## Sources
 
@@ -185,3 +226,9 @@ pasted into Setup.
 - SwitchBot API: https://github.com/OpenWonderLabs/SwitchBotAPI
 - Doorbell webhook payloads: https://github.com/OpenWonderLabs/SwitchBotAPI/pull/509
 - eWeLink CUBE Open API V2: https://ewelink.cc/ewelink-cube/introduce-open-api/document/
+- aiowebostv: https://pypi.org/project/aiowebostv/
+- LG webOS TV in Home Assistant (settings to allow): https://www.home-assistant.io/integrations/webostv/
+- thinqconnect: https://pypi.org/project/thinqconnect/
+- Home Connect limits and device flow: https://api-docs.home-connect.com/general/ and https://api-docs.home-connect.com/authorization/
+- Doorbell RTSP, tested: https://smarthomescene.com/reviews/switchbot-smart-video-doorbell-review/
+- Doorbell local protocol: https://github.com/pierluigizagaria/ha-switchbot-doorbell-local

@@ -32,6 +32,9 @@ deco:                           # TP-Link Deco mesh. Easier: fill these in on th
   host: null                    # DECO_HOST. The main Deco's LAN address, e.g. 192.168.68.1
   password: null                # DECO_PASSWORD. The Deco admin password; prefer the web page or the environment
 
+# LG TV, Home Connect (Bosch, Siemens, Neff) and LG ThinQ are set up on the bridge's web page only; they keep
+# their sign-ins in tv.json, homeconnect.json and thinq.json in the data directory.
+
 butter:                         # Butter in the browser: http://<bridge host>:9901, on any phone or computer at home
   enabled: true                 # BUTTER_WEB
   port: 9901                    # BUTTER_PORT

@@ -11,6 +11,7 @@ from aiohttp import web
 
 from bridge.history_api import history_routes
 from bridge.climate_api import climate_routes
+from bridge.home_api import home_routes
 from bridge.network_api import network_routes
 from bridge.solar_api import solar_routes
 
@@ -63,6 +64,7 @@ def make_app(bridge: BridgeApp) -> web.Application:
     app.add_routes(solar_routes())
     app.add_routes(network_routes())
     app.add_routes(climate_routes())
+    app.add_routes(home_routes())
     app.add_routes(
         [
             web.post("/webhook", webhook),
@@ -370,6 +372,95 @@ INDEX_HTML = """<!doctype html>
   <div id="deco-msg" class="muted" style="margin-top:.5rem"></div>
 </div>
 
+<div class="card">
+  <div class="row"><strong>LG TV</strong><span id="tv-state" class="pill">…</span></div>
+  <p class="muted">
+    A webOS TV on this network. Switch it on, press Pair, and choose Accept on the TV. It then appears on the iHost
+    as a switch. To switch it <em>on</em> from here, allow it on the TV: Settings, Support, IP control settings,
+    Wake on LAN (2025 and later), or Settings, General, Mobile TV On (older).
+  </p>
+  <div class="row" style="margin:.5rem 0">
+    <input id="tv-host" style="font:inherit;padding:.4rem;flex:1" placeholder="TV address (blank: look for it)" autocomplete="off">
+    <input id="tv-name" style="font:inherit;padding:.4rem;flex:1" placeholder="Name, e.g. Living room TV" autocomplete="off">
+  </div>
+  <div class="row"><button class="primary" onclick="saveHome('tv', {host: val('tv-host'), name: val('tv-name')})">Pair</button><button onclick="saveHome('tv', {off: true})">Remove</button></div>
+  <div id="tv-msg" class="muted" style="margin-top:.5rem"></div>
+</div>
+
+<div class="card">
+  <div class="row"><strong>Home Connect</strong><span id="homeconnect-state" class="pill">…</span></div>
+  <p class="muted">
+    Bosch, Siemens, Neff and Gaggenau dishwashers, washers and dryers. At
+    <a href="https://developer.home-connect.com/applications" target="_blank" rel="noopener">developer.home-connect.com</a>
+    register an application with OAuth flow <em>Device Flow</em>, using the same account as your Home Connect app, and
+    paste its client ID and secret. A new application can take a quarter of an hour to work.
+  </p>
+  <div class="row" style="margin:.5rem 0">
+    <input id="homeconnect-id" style="font:inherit;padding:.4rem;flex:1" placeholder="Client ID" autocomplete="off">
+    <input id="homeconnect-secret" type="password" style="font:inherit;padding:.4rem;flex:1" placeholder="Client secret (blank keeps the saved one)" autocomplete="new-password">
+  </div>
+  <div class="row"><button class="primary" onclick="saveHome('homeconnect', {client_id: val('homeconnect-id'), client_secret: val('homeconnect-secret')})">Sign in</button><button onclick="saveHome('homeconnect', {client_id: ''})">Switch off</button></div>
+  <p id="homeconnect-signin" hidden><a id="homeconnect-link" target="_blank" rel="noopener">Open this link to approve</a>, code <code id="homeconnect-code"></code></p>
+  <div id="homeconnect-msg" class="muted" style="margin-top:.5rem"></div>
+</div>
+
+<div class="card">
+  <div class="row"><strong>LG ThinQ</strong><span id="thinq-state" class="pill">…</span></div>
+  <p class="muted">
+    LG fridge, WashTower, washer and dryer. At
+    <a href="https://connect-pat.lgthinq.com" target="_blank" rel="noopener">connect-pat.lgthinq.com</a>
+    sign in with your ThinQ account, create a personal access token with every permission ticked, and paste it here.
+  </p>
+  <div class="row" style="margin:.5rem 0">
+    <input id="thinq-token" type="password" style="font:inherit;padding:.4rem;flex:1" placeholder="Personal access token (blank keeps the saved one)" autocomplete="new-password">
+    <input id="thinq-country" maxlength="2" style="font:inherit;padding:.4rem;width:8rem" placeholder="Country, e.g. HU" autocomplete="off">
+  </div>
+  <div class="row"><button class="primary" onclick="saveHome('thinq', {token: val('thinq-token'), country: val('thinq-country')})">Save and connect</button><button onclick="saveHome('thinq', {off: true})">Switch off</button></div>
+  <div id="thinq-msg" class="muted" style="margin-top:.5rem"></div>
+</div>
+
+<script>
+const val = id => document.getElementById(id).value.trim();
+let homeFilled = false;
+async function saveHome(what, body) {
+  const msg = document.getElementById(what + '-msg');
+  msg.textContent = 'Working…';
+  const j = await (await bfetch('/api/setup/' + what, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).json();
+  msg.textContent = j.ok ? j.message : ('Error: ' + j.error);
+  for (const id of ['homeconnect-secret', 'thinq-token']) document.getElementById(id).value = '';
+  refresh();
+}
+function pill(id, text, ok) { const el = document.getElementById(id); el.textContent = text; el.className = 'pill' + (ok === undefined ? '' : ok ? ' ok' : ' bad'); }
+function showHome(s) {
+  const tv = s.tv, hc = s.homeconnect, lg = s.thinq;
+  if (!tv) pill('tv-state', 'not running', false);
+  else if (tv.pairing) pill('tv-state', 'choose Accept on the TV…');
+  else if (tv.error) pill('tv-state', tv.error, false);
+  else if (!tv.configured) pill('tv-state', 'not set up');
+  else pill('tv-state', `${tv.model || 'TV'}: ${tv.on ? 'on' : 'off'}` + (tv.can_wake ? '' : ' · cannot be switched on from here'), true);
+  if (!hc) pill('homeconnect-state', 'not running', false);
+  else if (hc.sign_in) pill('homeconnect-state', 'waiting for your approval…');
+  else if (hc.error) pill('homeconnect-state', hc.error, false);
+  else if (!hc.signed_in) pill('homeconnect-state', 'not set up');
+  else pill('homeconnect-state', hc.appliances.join(', ') || 'signed in, no appliance yet', true);
+  document.getElementById('homeconnect-signin').hidden = !(hc && hc.sign_in);
+  if (hc && hc.sign_in && String(hc.sign_in.url).startsWith('https://')) {
+    document.getElementById('homeconnect-link').href = hc.sign_in.url;
+    document.getElementById('homeconnect-code').textContent = hc.sign_in.code;
+  }
+  if (!lg) pill('thinq-state', 'not running', false);
+  else if (lg.error) pill('thinq-state', lg.error, false);
+  else if (!lg.configured) pill('thinq-state', 'not set up');
+  else pill('thinq-state', lg.appliances.join(', ') || 'connected, no appliance found', true);
+  if (!homeFilled) {
+    homeFilled = true;
+    if (tv) { document.getElementById('tv-host').value = tv.host || ''; document.getElementById('tv-name').value = tv.name || ''; }
+    if (hc) document.getElementById('homeconnect-id').value = hc.client_id || '';
+    if (lg) document.getElementById('thinq-country').value = lg.country || '';
+  }
+}
+</script>
+
 <script>
 // Changes need a session for the setup PIN; reading does not.
 let pinSet = true;
@@ -492,6 +583,7 @@ async function refresh() {
     st.className = 'pill ' + (s.setup.keys_present ? 'ok' : 'bad');
     showSolar(s.solar);
     showDeco(s.deco);
+    showHome(s);
     const tb = document.querySelector('#devices tbody'); tb.innerHTML = '';
     for (const d of s.endpoints) {
       const tr = document.createElement('tr');

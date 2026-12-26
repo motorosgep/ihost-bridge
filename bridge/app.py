@@ -41,6 +41,9 @@ class BridgeApp:
         self.solar: Any = None
         self.deco: Any = None
         self.room: Any = None
+        self.homeconnect: Any = None
+        self.thinq: Any = None
+        self.tv: Any = None
         self._gateway_ip: str | None = None
         self._hub_tokens: dict[str, float] = {}  # tokens apps showed us, and until when they count as checked
         from bridge.auth import SetupAuth
@@ -79,6 +82,10 @@ class BridgeApp:
             if self.deco.configured:
                 await self.deco.tick()  # read the mesh once now, so the Network screen has data right away
 
+            self._start_home_providers(session)
+            if self.tv is not None and self.tv.endpoint is not None:
+                self.registry.add(self.tv.endpoint)
+
             stop = asyncio.Event()
             recorder_task: asyncio.Task[None] | None = None
             if cfg.recorder.enabled:
@@ -109,6 +116,8 @@ class BridgeApp:
             self.room = RoomControl(cfg.data_dir, self.client.list_devices, self._heat_zone)
             room_task = asyncio.create_task(self.room.run(stop))
 
+            home_tasks = [asyncio.create_task(self._keep_running(p, stop)) for p in (self.homeconnect, self.thinq, self.tv) if p is not None]
+
             loop = asyncio.get_running_loop()
             for sig in (signal.SIGINT, signal.SIGTERM):
                 try:
@@ -128,6 +137,9 @@ class BridgeApp:
                 solar_task.cancel()
                 deco_task.cancel()
                 room_task.cancel()
+                for task in home_tasks:
+                    task.cancel()
+                await asyncio.gather(*home_tasks, return_exceptions=True)
                 if butter_task is not None:
                     butter_task.cancel()
                 if butter_runner is not None:
@@ -300,6 +312,53 @@ class BridgeApp:
         if self.solar.sources["api"]:
             parts.append(f"API: {st['api_error']}" if st["api_error"] else f"API: reading history for {st['api_plant']['name'] if st['api_plant'] else 'the plant'}")
         return "; ".join(parts) or "solar switched off"
+
+    # ----- appliances and the TV ---------------------------------------------------
+
+    def _start_home_providers(self, session: aiohttp.ClientSession) -> None:
+        """Each on its own: one that cannot start must not take the heating down with it."""
+
+        def homeconnect() -> Any:
+            from bridge.appliances.homeconnect import HomeConnect
+
+            return HomeConnect(session, self.cfg.data_dir)
+
+        def thinq() -> Any:
+            from bridge.appliances.thinq import Thinq
+
+            return Thinq(session, self.cfg.data_dir)
+
+        def tv() -> Any:
+            from bridge.webos.service import Tv
+
+            service = Tv(self.cfg.data_dir)
+            service.on_endpoint_change = self._tv_endpoint_changed
+            return service
+
+        for make in (homeconnect, thinq, tv):
+            try:
+                setattr(self, make.__name__, make())
+            except Exception:  # noqa: BLE001
+                log.exception("%s did not start; the rest of the bridge carries on", make.__name__)
+
+    async def _keep_running(self, provider: Any, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                await provider.run(stop)
+            except Exception:  # noqa: BLE001
+                log.exception("%s stopped; starting it again in a minute", type(provider).__name__)
+                await asyncio.sleep(60)
+
+    async def _tv_endpoint_changed(self) -> None:
+        """Register the TV with the gateway when it is paired, replaced or removed."""
+        assert self.registry and self.tv
+        endpoint = self.tv.endpoint
+        for third in [t for t in self.registry.endpoints if t.startswith("webos-")]:
+            self.registry.remove(third)
+        if endpoint is not None:
+            self.registry.add(endpoint)
+            if self.client and self.client.token and self.registry.synced:
+                await self.sync()
 
     # ----- Deco ------------------------------------------------------------------
 
@@ -598,6 +657,9 @@ class BridgeApp:
             "solar": self.solar.status() if self.solar is not None else None,
             "deco": self.deco.status() if self.deco is not None else None,
             "room_control": self.room.view() if self.room is not None else None,
+            "homeconnect": self.homeconnect.status() if self.homeconnect is not None else None,
+            "thinq": self.thinq.status() if self.thinq is not None else None,
+            "tv": self.tv.status() if self.tv is not None else None,
         }
 
     async def debug_query(self, device_id: int, body_type: int) -> str:
